@@ -95,7 +95,8 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     BENELLI_552X_2025("贝纳利 552X 25 款（实验）",
         StreamProfile.easyConn(800, 368, 30, 6000000, StreamProfile.Transport.PXC_552X_25)),
     BENELLI_552X_2026("贝纳利 552X 26 款（实验）",
-        StreamProfile.easyConn(800, 480, 30, 6000000, StreamProfile.Transport.PXC_LEGACY));
+        StreamProfile.easyConn(800, 480, 30, 6000000, StreamProfile.Transport.PXC_LEGACY)),
+    VOGE_500AC("无极 500AC（实验）", StreamProfile.voge500ac());
 
     val isInstrument get() = profile != null
     val isShouqu get() = this == SHOUQU_43 || this == SHOUQU_FIVE || this == SHOUQU_FIVE_JPEG || this == SHOUQU_62
@@ -144,7 +145,7 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
         QJ_XIAO_600_2024 -> name?.matches(Regex("(?i)(?:DIRECT-)?qj-5G-[0-9a-f]{4}")) == true
         CFMOTO_450MT, CFMOTO_450NK, CFMOTO_675NK, CFMOTO_800NK_ADVANCED,
         BENELLI_552X_2024_TEST2, BENELLI_552X_2025, BENELLI_552X_2026,
-        GAOKIN_STORR500, VOGE_DS625X_2026, ZONGSHEN_RC401, ZXMOTO_500RR_2025, ZXMOTO_500RR_2026 -> false
+        GAOKIN_STORR500, VOGE_DS625X_2026, ZONGSHEN_RC401, ZXMOTO_500RR_2025, ZXMOTO_500RR_2026, VOGE_500AC -> false
         ZONGSHEN_RT250 -> name?.matches(Regex("(?i)(?:DIRECT-)?(?:ZS|CYCLONE|RT250)[-_].+")) == true
         ZONGSHEN_RT150E -> name?.startsWith("ZS_", ignoreCase = true) == true
         CFMOTO_5, CFMOTO_62, CFMOTO_700MT, CFMOTO_800MT, CFMOTO_800MTX, CFMOTO_675SRR, CFMOTO_500SR ->

@@ -148,7 +148,7 @@ private val instrumentBrands = listOf(
     "贝纳利" to listOf(InstrumentModel.BENELLI_TRK, InstrumentModel.BENELLI_552X_2024,
         InstrumentModel.BENELLI_552X_2024_TEST2, InstrumentModel.BENELLI_552X_2025, InstrumentModel.BENELLI_552X_2026),
     "高金" to listOf(InstrumentModel.GAOKIN_STORR500),
-    "无极" to listOf(InstrumentModel.VOGE_250RR, InstrumentModel.VOGE_DS625X_2026, InstrumentModel.VOGE_DS800X, InstrumentModel.VOGE_SR150C, InstrumentModel.VOGE_SR250GT),
+    "无极" to listOf(InstrumentModel.VOGE_250RR, InstrumentModel.VOGE_DS625X_2026, InstrumentModel.VOGE_DS800X, InstrumentModel.VOGE_SR150C, InstrumentModel.VOGE_SR250GT, InstrumentModel.VOGE_500AC),
     "升仕" to listOf(InstrumentModel.ZONTES_150D, InstrumentModel.ZONTES_368E, InstrumentModel.ZONTES_368G, InstrumentModel.ZONTES_703RR),
     "豪爵" to listOf(InstrumentModel.HAOJUE_UFR150_VVL),
     "钱江" to listOf(InstrumentModel.QJ_SRT550, InstrumentModel.QJ_SAISA_450, InstrumentModel.QJ_SAISA_550_ES, InstrumentModel.QJ_SAI_600_RS, InstrumentModel.QJ_XIAO_600_2024),
@@ -1385,7 +1385,20 @@ class MainActivity : ComponentActivity() {
             if (!state.connected && (state.model.hasInstrumentQr || state.imported?.wifi?.qr == true)) {
                 Setting(Icons.Outlined.Share, Indigo, "仪表二维码", subtitle = "扫码、从图片或文本读取配网信息") { readingInstrumentQr = true }
             }
-            if (!state.connected && state.model == InstrumentModel.ZONGSHEN_RC401) {
+            if (!state.connected && state.model == InstrumentModel.VOGE_500AC) {
+                Setting(Icons.Outlined.Settings, Orange, "连接方式",
+                    if (state.vogeInstrumentHotspot) "车机热点（备用）" else "手机热点（推荐）",
+                    enabled = !state.connecting) {
+                    service.selectVogeConnectionMode(!state.vogeInstrumentHotspot)
+                }
+                if (!state.connecting) {
+                    Rule()
+                    Setting(Icons.Outlined.Search, Blue,
+                        if (state.vogeInstrumentHotspot) "检测车机热点" else "在手机热点上查找仪表",
+                        onClick = service::connectVoge500ac)
+                    if (state.connection != "仪表未连接") Hint(state.connection)
+                }
+            } else if (!state.connected && state.model == InstrumentModel.ZONGSHEN_RC401) {
                 var address by remember { mutableStateOf("") }
                 androidx.compose.material3.OutlinedTextField(
                     value = address, singleLine = true,

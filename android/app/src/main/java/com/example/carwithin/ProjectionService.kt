@@ -9,8 +9,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import java.io.IOException
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.util.Collections
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -135,6 +141,7 @@ internal data class ProjectionState(
     val vehicleLabel: String = "",
     val thinkerRideDevice: ThinkerRideBle.Device? = null,
     val easyConnBleDevice: EasyConnBleLink.Device? = null,
+    val vogeInstrumentHotspot: Boolean = false,
 )
 
 class ProjectionService : Service() {
@@ -330,6 +337,23 @@ class ProjectionService : Service() {
     private var canReconnectVehicleWifi = false
     private var pendingVehicleTarget: Target? = null
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
+    private val vogeHotspot = Executors.newSingleThreadExecutor()
+    @Volatile private var vogeGeneration = 0
+    private var carWifiCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var carWifiNetwork: Network? = null
+    private val vogeNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) {
+            main.post {
+                val current = route
+                if (state.value.model == InstrumentModel.VOGE_500AC && state.value.vogeInstrumentHotspot &&
+                    apRoute && current != null && current.network() == network) {
+                    autoOutput = false
+                    disconnect()
+                    mutableState.update { it.copy(connection = "车机热点已断开") }
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -358,7 +382,8 @@ class ProjectionService : Service() {
                 },
                 easyConnBleDevice = settings.getString("easyconn_ble_address", null)?.let { address ->
                     EasyConnBleLink.Device(address, settings.getString("easyconn_ble_name", "EasyConn") ?: "EasyConn")
-                })
+                },
+                vogeInstrumentHotspot = settings.getBoolean("voge_instrument_hotspot", false))
         }
         vehicleBle = NinebotVehicleBle(this, ::record, ::vehicleNavigationChanged)
         vehicleBle.useSize(state.value.model)
@@ -443,6 +468,9 @@ class ProjectionService : Service() {
                 if (next != null && autoOutput) startOutput(false)
             },
         )
+        getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+            vogeNetworkCallback)
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
         batteryCard.setReadingEnabled(batteryEnabledState.value, batteryDeviceState.value?.name)
@@ -687,6 +715,15 @@ class ProjectionService : Service() {
         selectedAp = null
         pendingVehicleTarget = null
         mutableState.update { it.copy(existingPeer = null, hotspot = null, peers = emptyList(), testFinished = false, outputFailure = null) }
+        if (state.value.model == InstrumentModel.VOGE_500AC) {
+            vogeGeneration++
+            releaseCarWifi()
+            stopOutput()
+            apRoute = false
+            route = null
+            mutableState.update { it.copy(connected = false, connecting = false, connection = "仪表未连接") }
+            return
+        }
         val bleLink = easyConnBleLink
         if (bleLink != null) {
             easyConnBleLink = null
@@ -767,6 +804,192 @@ class ProjectionService : Service() {
         route = target
         mutableState.update { it.copy(connected = true, connection = "已选择热点仪表 · $address") }
         if (autoOutput) startOutput(false)
+    }
+
+    internal fun selectVogeConnectionMode(instrumentHotspot: Boolean) {
+        if (state.value.model != InstrumentModel.VOGE_500AC || state.value.connecting || route != null) return
+        if (state.value.vogeInstrumentHotspot == instrumentHotspot) return
+        vogeGeneration++
+        releaseCarWifi()
+        mutableState.update { it.copy(vogeInstrumentHotspot = instrumentHotspot, connection = "仪表未连接") }
+        settings.edit().putBoolean("voge_instrument_hotspot", instrumentHotspot).apply()
+        record(if (instrumentHotspot) "500AC 已切换为连接车机热点" else "500AC 已切换为手机开热点")
+    }
+
+    internal fun connectVoge500ac() {
+        if (state.value.model != InstrumentModel.VOGE_500AC || route != null || state.value.connecting) return
+        val generation = ++vogeGeneration
+        val instrumentHotspot = state.value.vogeInstrumentHotspot
+        if (instrumentHotspot) holdCarWifi() else releaseCarWifi()
+        mutableState.update { it.copy(
+            connection = if (instrumentHotspot) "正在检测车机热点…" else "正在手机热点上查找仪表…",
+            connecting = true) }
+        vogeHotspot.execute {
+            try {
+                val next = if (instrumentHotspot) findVogeCarWifiRoute() else findVogePhoneHotspotRoute(generation)
+                main.post {
+                    if (generation != vogeGeneration || state.value.model != InstrumentModel.VOGE_500AC ||
+                        state.value.vogeInstrumentHotspot != instrumentHotspot || route != null) return@post
+                    apRoute = true
+                    route = next
+                    mutableState.update { it.copy(connected = true, connecting = false, testFinished = false,
+                        connection = (if (instrumentHotspot) "车机网络已就绪" else "手机热点已发现仪表") +
+                            " · " + next.remote().hostAddress) }
+                    if (autoOutput) startOutput(false)
+                }
+            } catch (error: Exception) {
+                val message = error.message ?: "未知错误"
+                record((if (instrumentHotspot) "车机热点连接失败：" else "手机热点连接失败：") + message)
+                main.post {
+                    if (generation != vogeGeneration) return@post
+                    if (route == null) releaseCarWifi()
+                    mutableState.update { it.copy(connection = message, connecting = false) }
+                }
+            }
+        }
+    }
+
+    /**
+     * The official app runs 500AC "phone hotspot" mode over the system Wi-Fi hotspot (SoftAP, e.g. wlan2,
+     * phone is DHCP server), not Wi-Fi P2P. The instrument joins it and announces _EasyConn._tcp by mDNS.
+     */
+    private fun findVogePhoneHotspotRoute(generation: Int): P2pController.Route {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val deadline = SystemClock.elapsedRealtime() + VOGE_PHONE_HOTSPOT_WAIT_MS
+        var lastSeen: String? = null
+        var announced = emptySet<String>()
+        // Like the official app: keep querying until the instrument has joined the hotspot, got DHCP and
+        // announced itself (about 20 s after the hotspot came up in the official capture).
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (generation != vogeGeneration) throw IOException("已取消查找")
+            // Only upstream interfaces are excluded. Since Android 15 the SoftAP itself may be registered as a
+            // LOCAL_NETWORK Network, so "appears in allNetworks" must not disqualify an interface.
+            val upstream = connectivity.allNetworks.mapNotNull { network ->
+                val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+                if (Build.VERSION.SDK_INT >= 35 && caps.hasCapability(NET_CAPABILITY_LOCAL_NETWORK)) return@mapNotNull null
+                connectivity.getLinkProperties(network)?.interfaceName
+            }.toSet()
+            val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.let { Collections.list(it) } }
+                .getOrNull() ?: emptyList()
+            val seen = mutableListOf<String>()
+            val candidates = interfaces.mapNotNull { ni ->
+                val name = ni.name ?: return@mapNotNull null
+                val local = runCatching { Collections.list(ni.inetAddresses) }.getOrDefault(emptyList())
+                    .filterIsInstance<Inet4Address>()
+                    .firstOrNull { it.isSiteLocalAddress && !it.isLoopbackAddress && !it.isLinkLocalAddress }
+                    ?: return@mapNotNull null
+                seen += "$name=${local.hostAddress}" + if (name in upstream) "(上行)" else ""
+                if (name in upstream || VOGE_NOT_HOTSPOT_IFACE.matches(name)) return@mapNotNull null
+                name to local
+            }.sortedByDescending { VOGE_HOTSPOT_IFACE_HINT.containsMatchIn(it.first) }
+            val summary = seen.ifEmpty { listOf("无") }.joinToString("，")
+            if (summary != lastSeen) {
+                record("本机 IPv4 网卡：$summary")
+                lastSeen = summary
+            }
+            if (candidates.isEmpty()) {
+                Thread.sleep(1000)
+                continue
+            }
+            val names = candidates.map { it.first }.toSet()
+            if (names != announced) {
+                record("在手机热点网卡 ${names.joinToString()} 上持续查找 EasyConn 仪表…")
+                announced = names
+            }
+            for ((iface, local) in candidates) {
+                if (generation != vogeGeneration) throw IOException("已取消查找")
+                val endpoint = runCatching {
+                    EasyConnDiscovery.find(this, null, iface, local, null, 3000)
+                }.onFailure { record("手机热点 $iface mDNS 查询失败：" + it.message) }.getOrNull() ?: continue
+                if (endpoint.port() != 10930) {
+                    throw IOException("500AC 实验版仅支持 10930，仪表实际通告 ${endpoint.port()}")
+                }
+                record("手机热点 mDNS：$iface ${endpoint.address().hostAddress}:${endpoint.port()}，${endpoint.packageName()}")
+                return P2pController.Route(null, iface, local, endpoint.address(), null)
+            }
+        }
+        if (announced.isEmpty()) {
+            throw IOException("未检测到手机热点网卡（看到：${lastSeen ?: "无"}），请确认个人热点已开启")
+        }
+        throw IOException("${VOGE_PHONE_HOTSPOT_WAIT_MS / 1000} 秒内未在手机热点 ${announced.joinToString()} 上发现 500AC，请确认仪表已连上手机热点并停在投屏页面")
+    }
+
+    /** Keeps the no-internet car Wi-Fi a foreground network for this app; background networks reject bindSocket with EPERM. */
+    private fun holdCarWifi() {
+        if (carWifiCallback != null) return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { carWifiNetwork = network }
+            override fun onLost(network: Network) { if (carWifiNetwork == network) carWifiNetwork = null }
+        }
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        runCatching { getSystemService(ConnectivityManager::class.java).requestNetwork(request, callback) }
+            .onSuccess { carWifiCallback = callback }
+            .onFailure { record("无法申请保持车机 Wi-Fi：" + it.message) }
+    }
+
+    private fun releaseCarWifi() {
+        val callback = carWifiCallback ?: return
+        carWifiCallback = null
+        carWifiNetwork = null
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(callback) }
+    }
+
+    private fun findVogeCarWifiRoute(): P2pController.Route {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val deadline = SystemClock.elapsedRealtime() + 3000
+        while (carWifiNetwork == null && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
+        val held = carWifiNetwork
+        val active = connectivity.activeNetwork
+        val networks = connectivity.allNetworks.sortedByDescending { if (it == held) 2 else if (it == active) 1 else 0 }
+        for (network in networks) {
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: continue
+            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            if (Build.VERSION.SDK_INT >= 35 && capabilities.hasCapability(NET_CAPABILITY_LOCAL_NETWORK)) continue
+            val link = connectivity.getLinkProperties(network) ?: continue
+            val iface = link.interfaceName ?: continue
+            val networkInterface = NetworkInterface.getByName(iface) ?: continue
+            val local = Collections.list(networkInterface.inetAddresses)
+                .filterIsInstance<Inet4Address>()
+                .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress } ?: continue
+            val foregroundBy = SystemClock.elapsedRealtime() + 3000
+            while (connectivity.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_FOREGROUND) == false &&
+                SystemClock.elapsedRealtime() < foregroundBy) Thread.sleep(100)
+            val current = connectivity.getNetworkCapabilities(network)
+            record("车机 Wi-Fi 网络 $network：" + when {
+                current == null -> "已消失"
+                current.hasCapability(NetworkCapabilities.NET_CAPABILITY_FOREGROUND) -> "前台可用"
+                else -> "仍为后台网络，可能被系统拒绝绑定"
+            } + if (current?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED) == false) "（受限网络）" else "")
+            val endpoint = runCatching {
+                EasyConnDiscovery.find(this, network, iface, local, null, 5000)
+            }.onFailure { record("车机热点 mDNS 查询失败：" + it.message) }.getOrNull()
+            if (endpoint != null && endpoint.port() != 10930) {
+                throw IOException("500AC 实验版仅支持 10930，仪表实际通告 ${endpoint.port()}")
+            }
+            val remote = endpoint?.address() ?: run {
+                val gateway = link.routes.asSequence().map { it.gateway }.filterIsInstance<Inet4Address>()
+                    .firstOrNull { !it.isAnyLocalAddress }
+                val fallback = gateway ?: run {
+                    val bytes = local.address
+                    bytes[3] = 1
+                    InetAddress.getByAddress(bytes) as Inet4Address
+                }
+                if (fallback == local) throw IOException("无法确定车机热点网关地址")
+                record("未发现 EasyConn mDNS，尝试热点网关 ${fallback.hostAddress}:10930")
+                fallback
+            }
+            if (endpoint != null) {
+                record("车机热点 mDNS：${endpoint.address().hostAddress}:${endpoint.port()}，${endpoint.packageName()}")
+            }
+            record("车机热点网卡 $iface，本机 ${local.hostAddress} → 仪表 ${remote.hostAddress}")
+            return P2pController.Route(null, iface, local, remote, network)
+        }
+        throw IOException("未检测到车机 Wi-Fi，请先在系统设置中连接 500AC 车机热点")
     }
 
     private fun connectionKey(model: InstrumentModel): String {
@@ -1057,6 +1280,18 @@ class ProjectionService : Service() {
             if (saved != null && canBleReconnect && !state.value.connecting) connectEasyConnBle(saved)
             return
         }
+        if (state.value.model == InstrumentModel.VOGE_500AC) {
+            if (route != null) {
+                startOutput(false)
+                return
+            }
+            val what = if (state.value.vogeInstrumentHotspot) "检测车机热点" else "在手机热点上查找仪表"
+            val message = if (state.value.connecting) "等待$what" else "正在$what"
+            mutableState.update { it.copy(output = message) }
+            record("CarLife 自动输出 · $message")
+            if (!state.value.connecting) connectVoge500ac()
+            return
+        }
         if (state.value.model.usesThinkerRide && state.value.thinkerRideDevice == null) {
             mutableState.update { it.copy(output = "请先扫描并选择仪表蓝牙") }
             return
@@ -1166,6 +1401,8 @@ class ProjectionService : Service() {
                 disconnect()
                 return
             }
+        } else if (apRoute && state.value.model == InstrumentModel.VOGE_500AC) {
+            // Found by 500AC discovery; car Wi-Fi loss is handled by vogeNetworkCallback.
         } else if (apRoute && !bypassApRoute && (selectedAp == null || selectedAp != selectedHotspot(state.value.model))) {
             disconnect()
             mutableState.update { it.copy(connection = "热点已变化，请重新确认仪表网络") }
@@ -1599,6 +1836,10 @@ class ProjectionService : Service() {
         session?.close()
         vehicleBle.close()
         profileAp.close()
+        vogeGeneration++
+        releaseCarWifi()
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(vogeNetworkCallback) }
+        vogeHotspot.shutdownNow()
         p2p.close()
         receiver.shutdownNow()
         sender.shutdown()
@@ -1882,6 +2123,13 @@ class ProjectionService : Service() {
     companion object {
         private const val CHANNEL = "projection"
         private const val STOP = "com.example.carwithin.STOP_PROJECTION"
+        /** NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK (API 35); tethering SoftAP may be registered with it. */
+        private const val NET_CAPABILITY_LOCAL_NETWORK = 36
+        private const val VOGE_PHONE_HOTSPOT_WAIT_MS = 60_000L
+        /** Interfaces that are never a phone hotspot (cellular, tunnels, CLAT, IMS, virtual). */
+        private val VOGE_NOT_HOTSPOT_IFACE = Regex("(lo|rmnet|r_rmnet|ccmni|dummy|tun|ifb|ip6tnl|ip6gre|ip_vti|sit|gre|clat|v4-|seth|epdg|ipsec|ims|rev_rmnet|bt-pan|ncm|rndis|usb).*")
+        /** Tethering SoftAP names seen on Android vendors (OnePlus/ColorOS uses wlan2, bridged AP uses ap_br_*). */
+        private val VOGE_HOTSPOT_IFACE_HINT = Regex("^(wlan|swlan|ap|softap|wifi|br|ap_br)")
     }
 }
 

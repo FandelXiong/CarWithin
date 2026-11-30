@@ -5,7 +5,7 @@ import com.example.carwithin.InstrumentModel.*
 internal val ProjectionState.canChangeModel get() = !carLifeRunning && !outputRunning
 
 internal val InstrumentModel.p2pOnly get() = supportsVehicleBle || this == TAILING
-internal val InstrumentModel.supportsPeer get() = isInstrument && !usesEasyConnBle && this != ZONGSHEN_RC401
+internal val InstrumentModel.supportsPeer get() = isInstrument && !usesEasyConnBle && this != ZONGSHEN_RC401 && this != VOGE_500AC
 internal val InstrumentModel.hasInstrumentQr get() = name.startsWith("CFMOTO_") ||
     this == ZONGSHEN_RT150E || this == ZXMOTO_820R || this == KOVE_800X_HARD
 
@@ -15,6 +15,7 @@ internal val InstrumentModel.connectionMethod: String get() = when {
     usesEasyConnBle -> "蓝牙配网 · 手机建组"
     usesThinkerRide -> "仪表蓝牙 + Wi-Fi"
     this == ZONGSHEN_RC401 -> "仪表加入手机热点"
+    this == VOGE_500AC -> "手机热点（推荐）或车机热点"
     preferGateway -> "仪表热点优先 · 可尝试 P2P"
     this == VOGE_SR250GT || this == QJ_XIAO_600_2024 || profile?.isZeeho() == true -> "P2P 优先 · 可尝试仪表热点"
     else -> "P2P 或仪表热点"
@@ -27,6 +28,7 @@ internal val InstrumentModel.setup: String get() = when {
     this == VOGE_250RR -> "开启仪表互联，连接仪表热点，确认网关是仪表地址。启动投屏后等待仪表回连。"
     this == TAILING_SEVEN -> "连接台铃七寸仪表网络，启动投屏并保持仪表在互联页面，等待仪表回连。"
     this == TAILING -> "开启台铃仪表投屏，退出其他投屏应用。保持手机 Wi-Fi 开关开启，扫描并选择台铃 P2P 设备，无需加入普通热点。"
+    this == VOGE_500AC -> "与官方 App 相同：退出官方 App，在系统设置中打开个人热点，然后在连接设置点查找。仪表连上热点后会自动发现（最多等 60 秒）。备用方式：切换为车机热点，先在系统设置中连接 500AC 车机热点再检测。连接后先测试动态图，再投送 CarLife。"
     this == ZONGSHEN_RC401 -> "先用原厂应用激活仪表并退出投屏。开启手机个人热点，让仪表加入，再从手机热点设备列表查出仪表的 IPv4 地址。"
     usesEasyConnBle -> "关闭个人热点，打开 Wi-Fi 和蓝牙。在仪表「连接设置 → WIFI连接」页停留，扫描并选择仪表蓝牙，由手机建立 P2P 组。"
     usesThinkerRide -> "先选择仪表蓝牙，再连接仪表网络。启动后按仪表提示确认配对，长按仪表向上键（UP）开启投屏。"

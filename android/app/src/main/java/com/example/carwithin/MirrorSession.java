@@ -84,6 +84,7 @@ public final class MirrorSession {
 
     private volatile TailingSeven seven;
     private volatile PxcServer vogeServer;
+    private volatile EasyConnConnection easyConn;
     private final NinebotQuality quality = new NinebotQuality();
 
     private static void adjust(MediaCodec codec, int rate, boolean sync) {
@@ -103,6 +104,8 @@ public final class MirrorSession {
         if (old != null) old.close();
         PxcServer server = vogeServer;
         if (server != null) server.stop();
+        EasyConnConnection voge500ac = easyConn;
+        if (voge500ac != null) voge500ac.close();
         LockSupport.unpark(jpegSender);
         ShouquConnection shouquSession=shouqu;
         if(shouquSession!=null)shouquSession.close();
@@ -159,7 +162,10 @@ public final class MirrorSession {
                     listener.log(message); return kotlin.Unit.INSTANCE;
                 }) : null;
         vogeServer=voge;
-        boolean tcp = external != null || t7 != null || voge != null || zeeho || kove != null || thinker != null || sq != null || zx != null;
+        EasyConnConnection ec = profile.usesVoge500ac() && route!=null
+                ? new EasyConnConnection(context,route,profile,listener) : null;
+        easyConn=ec;
+        boolean tcp = external != null || t7 != null || voge != null || ec != null || zeeho || kove != null || thinker != null || sq != null || zx != null;
         kove450RR = kove;
         thinkerRide = thinker;
         tailing=pxc;
@@ -189,6 +195,9 @@ public final class MirrorSession {
                 if (width < 128 || height < 128 || width > 1920 || height > 1080 || ((width|height)&1)!=0)
                     throw new IOException("无极协商尺寸无效");
                 fps = Math.max(1, Math.min(30,voge.negotiatedFps()));
+            } else if (ec != null) {
+                ec.start();
+                listener.stats("无极 500AC 已协商 "+width+"×"+height+"，等待画面");
             } else if (usesThinkerRide) {
                 if (thinker == null) throw new IOException("请先连接仪表 Wi-Fi 并选择仪表蓝牙");
                 listener.stats("请在仪表上确认蓝牙配对，并长按向上键（UP）开启投屏…");
@@ -227,7 +236,7 @@ public final class MirrorSession {
             format.setInteger(MediaFormat.KEY_PRIORITY,0);
             format.setInteger(MediaFormat.KEY_LATENCY,1); // Encoder hint; actual support is device dependent.
             if(Build.VERSION.SDK_INT>=29)format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
-            format.setInteger(MediaFormat.KEY_PROFILE, kove==null
+            format.setInteger(MediaFormat.KEY_PROFILE, ec!=null ? MediaCodecInfo.CodecProfileLevel.AVCProfileHigh : kove==null
                 ? MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline : MediaCodecInfo.CodecProfileLevel.AVCProfileMain);
             int level=StreamProfile.avcLevel(width,height,fps);
             format.setInteger(MediaFormat.KEY_LEVEL,level==30?MediaCodecInfo.CodecProfileLevel.AVCLevel3:level==31?MediaCodecInfo.CodecProfileLevel.AVCLevel31:MediaCodecInfo.CodecProfileLevel.AVCLevel4);
@@ -247,7 +256,7 @@ public final class MirrorSession {
                 codec=MediaCodec.createByCodecName(name);codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();
             }
             if(Build.VERSION.SDK_INT>=29)listener.log("编码器能力：硬件加速="+codec.getCodecInfo().isHardwareAccelerated()+"，纯软件="+codec.getCodecInfo().isSoftwareOnly());
-            listener.log("编码器 "+name+"，"+width+"×"+height+(kove==null?" Baseline / ":" Main / ")+fps+"fps / "+bitrate/1000+"kbps；约每0.5秒请求关键帧");
+            listener.log("编码器 "+name+"，"+width+"×"+height+(ec!=null?" High / ":kove==null?" Baseline / ":" Main / ")+fps+"fps / "+bitrate/1000+"kbps；约每0.5秒请求关键帧");
             bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
             int[] rgb=gpu==null?new int[width*height]:null;
@@ -377,6 +386,10 @@ public final class MirrorSession {
                     } else if (voge != null) {
                         if (key) needVogeKey = false;
                         if (!needVogeKey && (pendingVoge == null || key)) pendingVoge = data;
+                    } else if (ec != null) {
+                        ec.sendAvc(data);
+                        packets[0]++;
+                        bytes[0]+=data.length;
                     } else if(kove!=null) {
                         kove.send(data,timestamp);
                         packets[0]++;
@@ -454,7 +467,7 @@ public final class MirrorSession {
                     long elapsed=Math.max(1,now-lastStatsAt);
                     String rates=String.format(Locale.US,"来源 %.1f FPS · 编码 %.1f FPS",(sourceFrames-lastSourceFrames)*1000.0/elapsed,(frames-lastEncodedFrames)*1000.0/elapsed);
                     listener.stats((self?"本机自检":"发送中")+" · "+rates+"\n累计编码 "+frames+" 帧 · "+(tcp?"TCP":"RTP")+" "+packets[0]+" 包 / "+bytes[0]/1024+" KiB\n"+
-                        (self?"未发送网络数据":zeeho?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
+                        (self?"未发送网络数据":zeeho||ec!=null?"仪表已请求 "+packets[0]+" 帧":sq!=null?"已提交 "+packets[0]+" 帧供仪表拉取":kove!=null||thinker!=null||zx!=null?"已发送 "+packets[0]+" 帧":"仪表 RTCP 回应 "+replies+" 次"+(lastReply==0?"；尚无回应":"；距上次 "+(now-lastReply)/1000+" 秒")));
                     listener.log("FPS："+rates+"，目标 "+fps+" FPS");
                     if(kcpRef!=null)listener.log("KCP待确认/排队："+kcpRef.waitSnd()+"段");
                     listener.log(String.format(Locale.US,"手机耗时：画面合成+输入准备 %.1f ms/帧，编码提交至输出 %.1f ms/帧，待编码 %d 帧（非端到端延迟）",
@@ -490,6 +503,7 @@ public final class MirrorSession {
             if (declared != null) declared.close();
             if (t7 != null) { t7.close(); seven=null; }
             if (voge != null) { voge.stop(); vogeServer=null; }
+            if (ec != null) { ec.close(); easyConn=null; }
             if(sq!=null){sq.close();shouqu=null;}
             if(kove!=null){kove.close();kove450RR=null;}
             if(zx!=null){if(stopped)zx.finish();else zx.close();zxmoto=null;}
