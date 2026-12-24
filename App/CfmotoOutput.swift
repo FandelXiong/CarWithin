@@ -772,7 +772,8 @@ final class CfmotoOutput {
                 do {
                     if encoder == nil {
                         guard codecCooldown.canRebuild(at: now) else { return nil }
-                        let level = [.ns150la, .easyConnLegacy].contains(profile.pxcVariant) ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
+                        let level = profile.pxcVariant == .voge500AC ? kVTProfileLevel_H264_High_3_1
+                            : [.ns150la, .easyConnLegacy].contains(profile.pxcVariant) ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                         encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
                                                   fps: effectiveFps, bitrate: effectiveBitrate, profileLevel: level) { [weak self] result in
                             guard let self else { return }

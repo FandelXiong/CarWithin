@@ -22,6 +22,22 @@ func cfmotoNegotiationSmoke() throws {
     precondition(voge.size == .init(width: 800, height: 480, fps: 30))
     precondition(voge.replyPayload == Data([2, 0, 0, 0, 0x20, 3, 0xe0, 1, 0]))
     let oddVoge = try PxcConnection.captureConfiguration(body(801, 481, 25), variant: .voge250RR)
+    // 500AC: the extension byte is echoed only when the dashboard sets it.
+    let voge500 = try PxcConnection.captureConfiguration(body(800, 480) + Data(repeating: 0, count: 364), variant: .voge500AC)
+    precondition(voge500.size == .init(width: 800, height: 480, fps: 30))
+    precondition(voge500.replyPayload == Data([2, 0, 0, 0, 0x20, 3, 0xe0, 1]))
+    var flagged = body(800, 480) + Data(repeating: 0, count: 20); flagged[29] = 1
+    let flaggedReply = try PxcConnection.captureConfiguration(flagged, variant: .voge500AC).replyPayload
+    precondition(flaggedReply.last == 1)
+    precondition(PxcConnection.Variant.voge500AC.respondsToEveryPull && !PxcConnection.Variant.voge500AC.skipsEasyConnDiscovery)
+    let pick = TailingProtocol.Control(command: 0x10000, identifier: 9, payload: Data())
+    let picked = try PxcConnection.controlReplyFrame(to: pick, variant: .voge500AC, payload: Data())
+    let expectedPicked = try TailingProtocol.control(0x10001, identifier: 9)
+    precondition(picked == expectedPicked)
+    let info = TailingProtocol.Control(command: 0x10010, identifier: 9, payload: Data())
+    let infoReply = try PxcConnection.controlReplyFrame(to: info, variant: .voge500AC, payload: Data())
+    let expectedInfo = try TailingProtocol.control(0x10011)
+    precondition(infoReply == expectedInfo)
     precondition(oddVoge.size == .init(width: 800, height: 480, fps: 25))
     let five = try PxcConnection.validatedMediaSize(body(800, 386))
     precondition(five.width == 800 && five.height == 386 && five.fps == 30)

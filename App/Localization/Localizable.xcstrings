@@ -48909,6 +48909,64 @@
           }
         }
       }
+    },
+    "无极 500AC": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VOGE 500AC"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VOGE 500AC"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VOGE 500AC"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無極 500AC"
+          }
+        }
+      }
+    },
+    "退出无极官方 App，在仪表打开投屏页面。在 iPhone「设置 → 无线局域网」加入 500AC 车机热点，再启动本机 CarPlay。仪表 IP 可留空自动查找。iOS 暂不支持仪表加入 iPhone 个人热点的方式。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quit the official VOGE app and open the projection screen on the dashboard. Join the 500AC's own Wi-Fi hotspot in Settings on your iPhone, then start local CarPlay. Leave the dashboard IP blank for discovery. iOS does not yet support the dashboard joining the iPhone's Personal Hotspot."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chiudi l'app ufficiale VOGE e apri la schermata di proiezione sul cruscotto. Collega l'iPhone all'hotspot Wi-Fi della 500AC nelle Impostazioni, poi avvia CarPlay in locale. Lascia vuoto l'IP del cruscotto per il rilevamento. iOS non supporta ancora il collegamento del cruscotto all'Hotspot personale dell'iPhone."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VOGE 公式アプリを終了し、メーターの投影画面を開いてください。iPhone の「設定 → Wi-Fi」で 500AC のホットスポットに接続してから、ローカル CarPlay を開始します。メーターの IP は空欄のままで自動検出できます。iOS では、メーターを iPhone のインターネット共有に接続する方式にはまだ対応していません。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出無極官方 App，在儀表打開投屏頁面。在 iPhone「設置 → 無線區域網路」加入 500AC 車機熱點，再啟動本機 CarPlay。儀表 IP 可留空自動查找。iOS 暫不支援儀表加入 iPhone 個人熱點的方式。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

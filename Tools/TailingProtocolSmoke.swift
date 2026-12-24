@@ -299,6 +299,105 @@ struct TailingTests {
         print("PASS: 250RR PXC handshake, frame pulls, heartbeats on the second control connection and media channel")
     }
 
+    static func voge500ACSession() throws {
+        let address = "127.0.0.1"
+        let listener = try TailingSocket.listening(localIP: address, port: 10930)
+        defer { listener.close() }
+        let identity = try TailingIdentity.generate()
+        let phone = TailingPhoneInfo(package: "test", versionCode: 1, model: "iPhone", systemVersion: "test",
+                                     width: 1179, height: 2556, rotation: 0)
+        let connection = PxcConnection(localIP: address, targetIP: address, phone: phone, dashboard: "500AC",
+                                       identityProvider: { identity }, variant: .voge500AC, log: { _ in })
+        defer { connection.close() }
+        let started = DispatchSemaphore(value: 0)
+        let result = Box<Result<Void, Error>?>(nil)
+        DispatchQueue.global().async {
+            result.set(Result { try connection.start() })
+            started.signal()
+        }
+        let probe = try acceptNS150LAProbe(listener, address: address)
+        defer { probe.close() }
+        let hello = try TailingProtocol.readControl { try probe.readExactly($0, timeout: 2) }
+        let query = try TailingProtocol.object(hello.payload)
+        try expect(hello.command == 0x70000010 && query["phoneType"] as? String == "Android"
+                   && query["packageName"] as? String == "net.easyconn.carman.neutral", "500AC probe")
+        try probe.write(TailingProtocol.control(0x70000011, payload: TailingProtocol.json(["status": true])))
+
+        func connect(_ port: UInt16) throws -> TailingSocket {
+            let socket = try TailingSocket.create()
+            try socket.connect(localIP: address, remoteIP: address, port: port)
+            return socket
+        }
+        func read(_ socket: TailingSocket) throws -> TailingProtocol.Control {
+            try TailingProtocol.readControl { try socket.readExactly($0, timeout: 2) }
+        }
+        let control = try connect(10922)
+        let media = try connect(10921)
+        let video = try connect(10920)
+        defer { control.close(); media.close(); video.close() }
+
+        try control.write(TailingProtocol.control(0x10000, identifier: 219040))
+        let picked = try read(control)
+        try expect(picked.command == 0x10001 && picked.identifier == 219040, "500AC channel selection echoes the session tag")
+        try control.write(TailingProtocol.control(0x10010, identifier: 3, payload: TailingProtocol.json(
+            ["HUID": "500ac-fixture", "HUName": "", "channel": "34803", "supportScreenMirroring": true])))
+        let info = try read(control)
+        let reply = try TailingProtocol.object(info.payload)
+        try expect(info.command == 0x10011 && info.identifier == 0 && reply["phoneOs"] as? String == "Android"
+                   && reply["package"] as? String == "net.easyconn.carman.neutral"
+                   && (reply["speechEngineType"] as? NSNumber)?.intValue == 2 && reply["supportFunctionEx"] == nil, "500AC identity reply")
+        guard let proof = reply["encryptedHUID"] as? String else { throw TestError.failed("500AC media identity missing") }
+        try control.write(TailingProtocol.control(0x103e0, payload: TailingProtocol.json(["sn": "fixture-sn"])))
+        try expect(try read(control).command == 0x103e1, "500AC serial acknowledgement")
+
+        // The serial result and the display sequence belong to the data control connection.
+        let data = try connect(10922)
+        defer { data.close() }
+        try data.write(TailingProtocol.control(0x20000, identifier: 77))
+        let dataPicked = try read(data)
+        try expect(dataPicked.command == 0x20001 && dataPicked.identifier == 77, "500AC data channel echoes the session tag")
+        let portrait = try TailingProtocol.object(read(data).payload)
+        try expect((portrait["mode"] as? NSNumber)?.intValue == 2 && (portrait["width"] as? NSNumber)?.intValue == 1179, "500AC portrait display")
+        try expect(try read(data).command == 0x20030, "500AC landscape display")
+        try expect(try read(data).command == 0x20050, "500AC display start")
+        try expect(try read(data).command == 0x205a0, "500AC mask state")
+        let serial = try read(data)
+        let serialResult = try TailingProtocol.object(serial.payload)
+        try expect(serial.command == 0x201c0 && serialResult["id"] as? String == "fixture-sn"
+                   && serialResult["client_set"] as? String == "", "500AC serial result on data channel")
+
+        var capture = Data()
+        capture.appendLE(UInt16(800)); capture.appendLE(UInt16(480))
+        capture.appendLE(UInt32(30)); capture.appendLE(UInt32(2))
+        capture.append(Data(repeating: 0, count: 20))
+        capture.append(Data(proof.utf8))
+        try media.write(TailingProtocol.auxiliary(16, token: 5, payload: capture))
+        let configured = try TailingProtocol.readAuxiliary { try media.readExactly($0, timeout: 2) }
+        try expect(configured.command == 17 && configured.token == 5
+                   && configured.payload == Data([2, 0, 0, 0, 0x20, 3, 0xe0, 1]), "500AC media configuration")
+        try media.write(TailingProtocol.auxiliary(112, token: 6))
+        let ready = try TailingProtocol.readAuxiliary { try media.readExactly($0, timeout: 2) }
+        try expect(ready.command == 113 && ready.token == 6, "500AC media start")
+        try expect(started.wait(timeout: .now() + 4) == .success, "500AC session ready")
+        try result.get()?.get()
+        try expect(connection.mediaSize == .init(width: 800, height: 480, fps: 30), "500AC negotiated size")
+
+        for _ in 0..<3 {
+            try video.write(TailingProtocol.auxiliary(114))
+            try expect(try video.readExactly(4, timeout: 2) == Data(repeating: 0, count: 4), "500AC initial empty pulls")
+        }
+        let accessUnit = Data([0, 0, 0, 1, 0x65, 0x88])
+        try video.write(TailingProtocol.auxiliary(114) + TailingProtocol.auxiliary(114))
+        for _ in 0..<2 {
+            try connection.waitForH264Request()
+            try connection.sendH264(accessUnit, keyframe: true)
+            try expect(try video.readExactly(4 + accessUnit.count, timeout: 2).suffix(accessUnit.count) == accessUnit,
+                       "500AC answers every pull with one frame")
+        }
+        try expect(try read(data).command == 0x20020, "500AC display keepalive")
+        print("PASS: 无极 500AC 模拟仪表握手、数据通道显示同步与 SN 结果、媒体身份回显、3 次零长度开流及逐帧发送")
+    }
+
     private static func zontes150DSession(identity: TailingIdentity) throws {
         let address = "127.0.0.1"
         let listener = try TailingSocket.listening(localIP: address, port: 10930)
@@ -386,6 +485,7 @@ struct TailingTests {
             try pxcPullSession(identity: stableIdentity, variant: variant)
         }
         try voge250RRSession()
+        try voge500ACSession()
         try ns150laSession(delayedProbe: true)
         try cancelNS150LAWakeProbe()
         // The remote-video-close case initiates teardown on a worker. Run it last among fixed-port cases.

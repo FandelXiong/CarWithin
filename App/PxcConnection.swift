@@ -9,13 +9,16 @@ import Foundation
 /// 4. 10921 上仪表下发采集配置与开流请求，10920 上仪表用 114 逐帧"拉"裸 H.264。
 final class PxcConnection: @unchecked Sendable {
     enum Variant: Equatable {
-        case standard, standardHeartbeat, storr500, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025
+        case standard, standardHeartbeat, storr500, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025, voge500AC
 
-        var packageName: String? { self == .ns125la || usesWakeProbe ? "com.sundirohonda.app" : nil }
+        var packageName: String? {
+            if self == .voge500AC { return "net.easyconn.carman.neutral" }
+            return self == .ns125la || usesWakeProbe ? "com.sundirohonda.app" : nil
+        }
         var reverseMediaPorts: (media: UInt16, video: UInt16) { self == .zontes150D ? (10711, 10710) : (10921, 10920) }
         var skipsEasyConnDiscovery: Bool { self == .ns150la || self == .ns150gx25 || self == .nwt150Pro2025 || self == .zontes150D || self == .cfmoto800MTX || self == .storr500 }
         var usesWakeProbe: Bool { self == .ns150la || self == .ns150gx25 }
-        var respondsToEveryPull: Bool { self == .ufr150vvl || self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .voge250RR }
+        var respondsToEveryPull: Bool { self == .ufr150vvl || self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .voge250RR || self == .voge500AC }
         /// 800MT-X 需要主动保活。赛 600RS 多轮在开流后约 7 秒断线，复用相同的保活流程。
         var sendsControlHeartbeat: Bool { self == .cfmoto800MTX || self == .qj600RS || self == .standardHeartbeat }
     }
@@ -45,6 +48,7 @@ final class PxcConnection: @unchecked Sendable {
         static let queryStatus: UInt32 = 0x10430
         static let queryTime: UInt32 = 0x10450
         static let updateNotice: UInt32 = 0x104a0
+        static let otaNotice: UInt32 = 0x104c0
         static let syncTime: UInt32 = 0x10600
         static let queryWeather: UInt32 = 0x10630
         static let instrumentLog: UInt32 = 0x10780
@@ -113,6 +117,11 @@ final class PxcConnection: @unchecked Sendable {
     private var vogeMediaSocket: TailingSocket?
     private var vogeHeartbeatDestinations: Set<UInt16> = []
     private var vogeHeartbeat: DispatchSourceTimer?
+    /// 无极 500AC：收到 0x20000 的 10922 连接；SN 结果和显示同步都发在这条连接上。
+    private var vogeDataControl: TailingSocket?
+    private var vogePendingSerial: String?
+    private var vogeDisplayKeepalive: DispatchSourceTimer?
+    private var vogeEmptyPulls = 0
 
     var streamGeneration: Int {
         condition.lock(); defer { condition.unlock() }
@@ -231,7 +240,7 @@ final class PxcConnection: @unchecked Sendable {
         case .easyConnLegacy, .standard, .standardHeartbeat, .storr500, .nwt150Pro2025, .qj600RS, .ns150gx25, .ufr150vvl, .cfmoto800MTX, .voge250RR: extensionFlag = requestedExtension
         case .yilianTravel, .zontes150D: extensionFlag = nil
         case .ns150la: extensionFlag = nil
-        case .ns125la: extensionFlag = requestedExtension == 0 ? nil : requestedExtension
+        case .ns125la, .voge500AC: extensionFlag = requestedExtension == 0 ? nil : requestedExtension
         }
         let yilian = variant == .yilianTravel
         let evenHeight = variant == .voge250RR ? height & ~1 : height + height % 2
@@ -240,7 +249,7 @@ final class PxcConnection: @unchecked Sendable {
             : MediaSize(width: width & ~1, height: evenHeight, fps: fps)
         let replyEncoder: UInt32
         switch variant {
-        case .easyConnLegacy, .standard, .standardHeartbeat, .storr500, .nwt150Pro2025, .qj600RS, .ns150gx25, .ufr150vvl, .cfmoto800MTX: replyEncoder = encoder == 0 ? 2 : encoder
+        case .easyConnLegacy, .standard, .standardHeartbeat, .storr500, .nwt150Pro2025, .qj600RS, .ns150gx25, .ufr150vvl, .cfmoto800MTX, .voge500AC: replyEncoder = encoder == 0 ? 2 : encoder
         case .ns150la, .ns125la: replyEncoder = 3
         case .zontes150D: replyEncoder = 2
         case .yilianTravel: replyEncoder = 0
@@ -264,7 +273,7 @@ final class PxcConnection: @unchecked Sendable {
         if discoversEasyConn {
             // NS150LA and NS150GX (2025) hotspots use the fixed PXC probe port without mDNS.
             if !variant.skipsEasyConnDiscovery, let endpoint = EasyConnDiscovery.find(
-                expected: targetIP.isEmpty ? nil : targetIP, decodesVogeTXT: variant == .voge250RR),
+                expected: targetIP.isEmpty ? nil : targetIP, decodesVogeTXT: variant == .voge250RR || variant == .voge500AC),
                 variant != .nwt150Pro2025 || TailingDiscovery.isOnSameSubnet(localIP: localIP, peerIP: endpoint.address) {
                 targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
                 log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package)")
@@ -541,6 +550,10 @@ final class PxcConnection: @unchecked Sendable {
                 try socket.write(TailingProtocol.control(0x20020, identifier: 8, payload: TailingProtocol.json(display)))
                 break
             }
+            if variant == .voge500AC {
+                try startVoge500ACDisplay(socket)
+                break
+            }
             if variant.sendsControlHeartbeat { startControlHeartbeat(socket, label: "CAR_DATA") }
             guard variant == .ns125la else { break }
             // 收到 0x00020000 的这条 10922 连接就是 P2C 主动推送通道。
@@ -578,7 +591,7 @@ final class PxcConnection: @unchecked Sendable {
         case Command.nightMode where variant == .zontes150D:
             try reply(socket, request, payload: Data())
             log("升仕 150D 已确认 0x10200 日夜状态")
-        case Command.queryTime where variant == .zontes150D:
+        case Command.queryTime where variant == .zontes150D || variant == .voge500AC:
             let utc = Int64(Date().timeIntervalSince1970 * 1_000)
             let zone = TimeZone.current
             try reply(socket, request, payload: try TailingProtocol.json([
@@ -606,10 +619,11 @@ final class PxcConnection: @unchecked Sendable {
              Command.queryStatus where variant.usesWakeProbe || variant == .nwt150Pro2025,
              Command.queryWeather where variant.usesWakeProbe || variant == .nwt150Pro2025:
             try reply(socket, request, payload: Data())
-        case Command.updateNotice where variant.usesWakeProbe || variant == .nwt150Pro2025 || variant == .cfmoto800MTX || variant == .voge250RR:
+        case Command.updateNotice where variant.usesWakeProbe || variant == .nwt150Pro2025 || variant == .cfmoto800MTX || variant == .voge250RR || variant == .voge500AC,
+             Command.otaNotice where variant == .voge500AC:
             // Match the instrument's empty acknowledgement without opening an update session.
             try reply(socket, request, payload: Data())
-            log("\(dashboard) 收到 0x000104a0，已回复空确认 0x000104a1")
+            log(String(format: "\(dashboard) 收到 0x%08x，已回复空确认（不打开升级会话）", request.command))
         case Command.queryTime where variant.usesWakeProbe:
             try reply(socket, request, payload: Self.timePayload())
         case Command.instrumentLog where acknowledgesInstrumentLog:
@@ -617,6 +631,12 @@ final class PxcConnection: @unchecked Sendable {
             log("\(dashboard) 已确认仪表运行日志（0x00010781）")
         case 0x107a0 where variant == .ufr150vvl, 0x10630 where variant == .ufr150vvl:
             try reply(socket, request, payload: Data())
+        case 0x20021 where variant == .voge500AC, 0x20031 where variant == .voge500AC,
+             0x20051 where variant == .voge500AC, Command.serialResultAck where variant == .voge500AC,
+             0x201d1 where variant == .voge500AC, 0x201e1 where variant == .voge500AC,
+             0x20281 where variant == .voge500AC, 0x20291 where variant == .voge500AC,
+             0x20311 where variant == .voge500AC, 0x80000010 where variant == .voge500AC:
+            break
         default:
             log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
                        request.command, request.payload.count))
@@ -675,6 +695,13 @@ final class PxcConnection: @unchecked Sendable {
         }
         condition.lock(); let identity = self.identity; condition.unlock()
         guard let identity else { throw TailingError.closed }
+        if variant == .voge500AC {
+            let channel = object["channel"].map { "\($0)" } ?? ""
+            let mirroring = (object["supportScreenMirroring"] as? NSNumber)?.boolValue ?? false
+            guard channel == "34803", mirroring else {
+                throw TailingError.protocolFailure("500AC 仪表通道或投屏能力与实验配置不一致")
+            }
+        }
         let supportFunction = (object["supportFunction"] as? NSNumber)?.intValue ?? 0
         let signature = try identity.sign(huid)
         var replyObject: [String: Any] = [
@@ -695,13 +722,14 @@ final class PxcConnection: @unchecked Sendable {
             "appVersionFingerPrint": variant == .ns125la ? "1.0.0" : "carwithin"
         ]
         if variant == .cfmoto800MTX { replyObject["supportSyncCorrectTime"] = false }
-        if variant.packageName != nil { replyObject["supportFunctionEx"] = 0 }
+        if variant.packageName != nil && variant != .voge500AC { replyObject["supportFunctionEx"] = 0 }
+        if variant == .voge500AC { replyObject["speechEngineType"] = 2 }
         // 声明支持仪表触屏回传：仅当用户开启开关时追加，键顺序放最后（与 CFDL26 家族一致）。
         if instrumentTouchEnabled {
             replyObject["supportScreenTouch"] = true
             log("\(dashboard) 已向仪表声明 supportScreenTouch（接收触屏回传）")
         }
-        if variant == .zontes150D {
+        if variant == .zontes150D || variant == .voge500AC {
             condition.lock()
             signedMediaIdentity = signature
             condition.unlock()
@@ -725,12 +753,76 @@ final class PxcConnection: @unchecked Sendable {
         let object = (try? TailingProtocol.object(request.payload)) ?? [:]
         let sn = object["sn"].map { "\($0)" } ?? ""
         if variant != .voge250RR { log("\(dashboard) SN 校验：\(text)") }
+        if variant == .voge500AC {
+            // 500AC 在控制连接上问 SN，但只认数据控制连接（0x20000）上的结果，且 client_set 为空。
+            try reply(socket, request, payload: Data())
+            condition.withLock { vogePendingSerial = sn }
+            try sendVoge500ACSerialResult()
+            return
+        }
         if variant != .ns150la { try reply(socket, request, payload: Data()) }
         let result: [String: Any] = ["isOk": true, "errCode": 0, "errMsg": "", "id": sn,
                                      "client_set": (variant == .ns150la || variant == .ns150gx25) ? "" : "easy_conn"]
         let identifier = variant == .voge250RR ? request.identifier : 0
         try socket.write(TailingProtocol.control(Command.serialResult, identifier: identifier, payload: try TailingProtocol.json(result)))
         log("\(dashboard) → SN 校验通过")
+    }
+
+    private func sendVoge500ACSerialResult() throws {
+        let pending = condition.withLock { () -> (String, TailingSocket)? in
+            guard let sn = vogePendingSerial, !sn.isEmpty, let socket = vogeDataControl else { return nil }
+            vogePendingSerial = nil
+            return (sn, socket)
+        }
+        guard let (sn, socket) = pending else { return }
+        let result: [String: Any] = ["isOk": true, "errCode": 0, "errMsg": "", "id": sn, "client_set": ""]
+        try socket.write(TailingProtocol.control(Command.serialResult, payload: try TailingProtocol.json(result)))
+        log("\(dashboard) → SN 校验结果已回报")
+    }
+
+    private func voge500ACDisplay(mode: Int) throws -> Data {
+        try TailingProtocol.json([
+            "displayRotation": 0,
+            "width": mode == 2 ? min(phone.width, phone.height) : phone.width,
+            "height": mode == 2 ? max(phone.width, phone.height) : phone.height,
+            "enableAccessibility": false, "enableAOAHid": true, "mode": mode
+        ])
+    }
+
+    /// 500AC 在 0x20000 后需要显示同步序列，并且每秒重发 0x20020（隔次带 0x20030 / 0x205a0）保持投屏页。
+    private func startVoge500ACDisplay(_ socket: TailingSocket) throws {
+        let mask = try TailingProtocol.json(["isMaskVisible": false])
+        try socket.write(TailingProtocol.control(0x20020, payload: try voge500ACDisplay(mode: 2)))
+        try socket.write(TailingProtocol.control(0x20030, payload: try voge500ACDisplay(mode: 1)))
+        try socket.write(TailingProtocol.control(0x20050))
+        try socket.write(TailingProtocol.control(0x205a0, payload: mask))
+        condition.withLock { vogeDataControl = socket }
+        try sendVoge500ACSerialResult()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "CarWithin.pxc.voge500ac.display"))
+        timer.schedule(deadline: .now() + 1, repeating: .seconds(1))
+        var ticks = 0
+        timer.setEventHandler { [weak self, weak socket] in
+            guard let self, let socket else { return }
+            do {
+                try socket.write(TailingProtocol.control(0x20020, payload: try self.voge500ACDisplay(mode: 2)))
+                if ticks & 1 == 0 {
+                    try socket.write(TailingProtocol.control(0x20030, payload: try self.voge500ACDisplay(mode: 1)))
+                    try socket.write(TailingProtocol.control(0x205a0, payload: mask))
+                }
+                ticks += 1
+            } catch {
+                guard !self.isClosed else { return }
+                self.fail(TailingError.channel("发送 500AC 显示保活", error))
+            }
+        }
+        condition.lock()
+        let previous = vogeDisplayKeepalive
+        if !closed { vogeDisplayKeepalive = timer }
+        condition.unlock()
+        previous?.cancel()
+        timer.resume()
+        if isClosed { timer.cancel() }
+        log("\(dashboard) 数据控制通道就绪，已发送显示同步并启动每秒保活")
     }
 
     /// 车机规则：未命名的偶数命令回 cmd+1；应答（奇数）、错误/推送（0x80/0x60 段）和固定例外不回。
@@ -788,7 +880,9 @@ final class PxcConnection: @unchecked Sendable {
     }
 
     static func controlReplyFrame(to request: TailingProtocol.Control, variant: Variant, payload: Data) throws -> Data {
+        // 500AC 只在两个通道选择应答里回显请求编号，其余应答为 0。
         let echoesIdentifier = variant == .nwt150Pro2025 || variant == .ns150gx25 || variant == .zontes150D || variant == .voge250RR
+            || (variant == .voge500AC && (request.command == Command.channelControl || request.command == Command.channelData))
         return try TailingProtocol.control(request.command &+ 1,
                                            identifier: echoesIdentifier ? request.identifier : 0, payload: payload)
     }
@@ -826,11 +920,11 @@ final class PxcConnection: @unchecked Sendable {
         case Command.configCapture:
             let body = request.payload
             log("\(dashboard) 媒体配置 command=16，长度=\(body.count)，原始字节=\(body.prefix(64).map { String(format: "%02x", $0) }.joined())")
-            if variant == .zontes150D {
+            if variant == .zontes150D || variant == .voge500AC {
                 let expected = condition.withLock { signedMediaIdentity }
                 guard body.count >= 32, let expected,
                       Data(base64Encoded: body.dropFirst(32), options: .ignoreUnknownCharacters) == expected else {
-                    throw TailingError.protocolFailure("升仕 150D 媒体身份回显不匹配")
+                    throw TailingError.protocolFailure(variant == .voge500AC ? "500AC 媒体身份回显不匹配" : "升仕 150D 媒体身份回显不匹配")
                 }
             }
             let capture = try Self.captureConfiguration(body, variant: variant)
@@ -899,6 +993,12 @@ final class PxcConnection: @unchecked Sendable {
             condition.lock()
             mediaStarted = true; condition.broadcast(); condition.unlock()
             log("\(dashboard) 仪表要求开流，已回 113（等待仪表逐帧拉画面）")
+        case Command.dataNext where variant == .voge500AC && condition.withLock({ vogeEmptyPulls < 3 && socket === video }):
+            // 500AC 开流后的前 3 次拉取要求零长度应答，之后才逐帧送画面。
+            guard request.payload.isEmpty else { throw TailingError.protocolFailure("500AC 逐帧请求格式不匹配") }
+            try socket.write(Data(repeating: 0, count: 4))
+            let done = condition.withLock { () -> Bool in vogeEmptyPulls += 1; return vogeEmptyPulls == 3 }
+            if done { log("\(dashboard) 已完成 3 次零长度开流响应") }
         case Command.dataNext:
             condition.lock()
             if variant == .voge250RR, !(socket === vogeMediaSocket || socket === video) {
@@ -1122,6 +1222,10 @@ final class PxcConnection: @unchecked Sendable {
         vogeMediaSocket = nil
         vogeHeartbeat?.cancel()
         vogeHeartbeat = nil
+        vogeDisplayKeepalive?.cancel()
+        vogeDisplayKeepalive = nil
+        vogeDataControl = nil
+        vogePendingSerial = nil
         pendingSwitchFront = false
         let sockets = resources
         resources.removeAll()
