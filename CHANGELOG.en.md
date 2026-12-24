@@ -4,6 +4,10 @@
 
 For release packages, checksums, and full release assets, see [GitHub Releases](https://github.com/xmz28/CarWithin/releases).
 
+## Unreleased (fork)
+
+- Adds an experimental Voge 500AC profile on Android and iOS. Android supports the phone hotspot (recommended) and the dashboard hotspot; iOS supports the dashboard hotspot. See the [500AC notes](docs/voge-500ac.md).
+
 ## 1.2.2 Updates
 
 - Improves Wi-Fi address stabilization, startup recovery after network changes, and bounded control connection retry.

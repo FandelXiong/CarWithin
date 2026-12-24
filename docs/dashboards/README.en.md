@@ -87,5 +87,6 @@ This guide summarizes connection steps, default IPs, and verification scope for 
 - **QJMOTOR**: 2026 SRK 600RS (confirmed on-vehicle); SRT550 and SRK 450 / SVT 650 remain experimental.
 - **Haojue UFR150 VVL (Experimental)**: 800×384 PXC H.264 ([adaptation notes](../ufr150vvl-adaptation.md)).
 - **Voge**: 250RR (choose Apple mode on the dashboard connection screen; test pattern verified on-bike), DS800X, SR150C.
+- **Voge 500AC (Experimental)**: quit the official Voge app, keep the dashboard on its projection screen, join the 500AC's own hotspot on the iPhone and start local CarPlay (leave the IP blank for discovery). iOS does not support the dashboard joining the iPhone's Personal Hotspot; Android also offers a phone-hotspot mode. See the [500AC notes](../voge-500ac.md).
 - **Benelli**: 552X (2024 generic PXC plus 24 Test 2 / 25 / 26 EasyConn legacy presets at `192.168.0.1`; see [Benelli 552X notes](../benelli-552x.md)), TRK 502/702/702X.
 - **Zontes & Moto Morini**: Zontes 150D (`192.168.13.1`), 368E, 368G, 703RR; Moto Morini X-Cape 1200 (`192.168.4.1`). Always quit official companion apps before connecting.

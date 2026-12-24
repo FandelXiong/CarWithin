@@ -4,6 +4,10 @@
 
 完整安装包、校验文件与各版详细发布附件请见 [GitHub Releases](https://github.com/xmz28/CarWithin/releases)。
 
+## 未发布（fork）
+
+- 新增无极 500AC 实验档（Android 与 iOS）。Android 支持手机热点（推荐）与车机热点两种连接，iOS 支持车机热点。详见 [500AC 适配说明](docs/voge-500ac.md)。
+
 ## 1.2.2 更新
 
 - 完善 Wi-Fi 地址等待与切换后启动恢复，限制无控制回连时的本机重试。

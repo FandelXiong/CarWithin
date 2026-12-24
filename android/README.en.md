@@ -57,6 +57,7 @@ Park first and exit the manufacturer's projection app. These experimental profil
 
 - **Wuyang Honda NWZ150, 7-inch** starts at 1024×600. Check for an SSID or Wi-Fi Direct name starting with `NWZ150-` or `DIRECT-go-NWZ150-`. The NWG150 has its own profile.
 - **Gaokin STORR500** uses a 480×624 portrait video area on the 480×638 display. Join the dashboard hotspot and enter its IPv4 gateway in output settings.
+- **Voge 500AC** uses its own EasyConn session at 800×480, 30 FPS, H.264 High. Quit the official Voge app, then choose a connection mode in output settings: phone hotspot (recommended, same as the official app; the dashboard joins your hotspot and is found by mDNS) or the dashboard's own hotspot. The dashboard-hotspot mode showed video on the bike in an earlier build; the phone-hotspot mode still needs testing. See the [500AC notes](../docs/voge-500ac.md).
 - **Voge DS625X (2026)** uses the dashboard hotspot. Exit the original projection app and check the gateway, which defaults to `192.168.13.1`. The Kove 625X has a separate profile.
 - **QJMotor Xiao 600 (2024)** starts at 800×480. Open the dashboard connection screen and scan for `qj-5G-XXXX`. Verify the name and MAC address before selecting it.
 - **Haojue UFR150 VVL, QJMotor 600RS Competition and Kove 800X Touring (2023)** support manual P2P selection and a dashboard hotspot with an explicitly entered gateway. Each profile saves its own gateway.
